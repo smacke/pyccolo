@@ -5,7 +5,7 @@ import sys
 import textwrap
 import warnings
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Callable, Generator, List, Optional
+from typing import TYPE_CHECKING, Callable, Generator, List, Optional, cast
 
 from typing_extensions import TypeVar
 
@@ -20,15 +20,15 @@ class FastAst:
         @staticmethod
         def keyword(arg: str, value: ast.AST) -> ast.keyword: ...
         @staticmethod
-        def Str(*args, **kwargs) -> ast.Constant: ...
+        def Str(*args: object, **kwargs: object) -> ast.Constant: ...
         @staticmethod
-        def Num(*args, **kwargs) -> ast.Constant: ...
+        def Num(*args: object, **kwargs: object) -> ast.Constant: ...
         @staticmethod
-        def Bytes(*args, **kwargs) -> ast.Constant: ...
+        def Bytes(*args: object, **kwargs: object) -> ast.Constant: ...
         @staticmethod
-        def NameConstant(*args, **kwargs) -> ast.Constant: ...
+        def NameConstant(*args: object, **kwargs: object) -> ast.Constant: ...
         @staticmethod
-        def Ellipsis(*args, **kwargs) -> ast.Constant: ...
+        def Ellipsis(*args: object, **kwargs: object) -> ast.Constant: ...
 
     @staticmethod
     @contextmanager
@@ -100,6 +100,26 @@ def _make_func(new_name, old_name=None):
     return ctor
 
 
+def _make_constant_func(name: str) -> Callable[..., ast.Constant]:
+    legacy_field = {"Str": "s", "Bytes": "s", "Num": "n"}.get(name)
+    # Preserve AST's variadic constructor API, including location keywords.
+    constant_ctor = cast(Callable[..., ast.Constant], ast.Constant)
+
+    def ctor(*args: object, **kwargs: object) -> ast.Constant:
+        # Constant no longer accepts the legacy field names without warnings.
+        if legacy_field is not None and legacy_field in kwargs:
+            kwargs.setdefault("value", kwargs.pop(legacy_field))
+        if name == "Ellipsis" and not args:
+            kwargs.setdefault("value", Ellipsis)
+        ret = constant_ctor(*args, **kwargs)
+        if FastAst._LOCATION_OF_NODE is not None:
+            ast.copy_location(ret, FastAst._LOCATION_OF_NODE)
+        return ret
+
+    ctor.__name__ = name
+    return ctor
+
+
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)
     for ctor_name in ast.__dict__:
@@ -110,4 +130,4 @@ with warnings.catch_warnings():
 
 if sys.version_info >= (3, 8):
     for old_name in ("Str", "Num", "Bytes", "NameConstant", "Ellipsis"):
-        setattr(FastAst, old_name, staticmethod(_make_func("Constant", old_name)))
+        setattr(FastAst, old_name, staticmethod(_make_constant_func(old_name)))

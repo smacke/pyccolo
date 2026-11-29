@@ -1,6 +1,10 @@
 History
 =======
 
+0.0.97 (2026-11-30)
+-------------------
+* fixes for AST constant convenience helpers;
+
 0.0.96 (2026-10-09)
 -------------------
 * fix import machinery bytecode caching;
