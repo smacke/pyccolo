@@ -139,6 +139,42 @@ def test_sys_trace_tracer_and_exceptions():
     )
 
 
+@pytest.mark.parametrize("raw_records", [False, True])
+def test_traceback_uses_exception_location(raw_records):
+    pytest.importorskip("IPython", minversion="8.0")
+    _probe(
+        "raw_records = %r\n" % raw_records
+        + textwrap.dedent(
+            """
+        import IPython.core.ultratb as ultratb
+
+        run("%load_ext pyccolo")
+        class T(pyc.BaseTracer):
+            @pyc.before_stmt
+            def h(self, *_, **__): pass
+        pyc.register_ipython_tracer(T, shell=ip)
+
+        run("prefix = 0\\n\\ndef fail():\\n"
+            "    value = 1\\n    size = len([])\\n    assert False\\n"
+            "    return value + size")
+        if raw_records:
+            ultratb.get_line_number_of_frame = lambda frame: ultratb.FAST_THRESHOLD + 1
+        result = ip.run_cell("fail()")
+        assert isinstance(result.error_in_exec, AssertionError)
+        records = ip.InteractiveTB.get_records(result.error_in_exec.__traceback__, 7, 0)
+        record = next(record for record in records if record.frame.f_code.co_name == "fail")
+        lineno = record.lineno
+        if isinstance(lineno, tuple):
+            lineno = lineno[0]
+        assert lineno == 6, lineno
+        if getattr(record, "_sd", True) is None:
+            index = lineno - record.code.co_firstlineno
+            assert record.raw_lines[index].strip() == "assert False", record.raw_lines
+        """
+        )
+    )
+
+
 def test_registration_order_is_canonical():
     _probe(
         """
@@ -294,6 +330,7 @@ def test_unload_restores_the_shell():
         orig_input = list(ip.input_transformers_post)
         orig_cache = ip.compile.cache
         orig_transform_cell = ip.transform_cell
+        orig_get_records = getattr(ip.InteractiveTB, "get_records", None)
 
         run("%load_ext pyccolo")
         run("import pyccolo as pyc\\nhits = []\\n"
@@ -313,6 +350,7 @@ def test_unload_restores_the_shell():
         assert ip.input_transformers_post == orig_input, ip.input_transformers_post
         assert ip.compile.cache == orig_cache
         assert ip.transform_cell == orig_transform_cell
+        assert getattr(ip.InteractiveTB, "get_records", None) == orig_get_records
         assert sys.gettrace() is _baseline_trace  # see note by _PREAMBLE
         assert not any(
             type(f).__name__ == "TraceFinder" for f in sys.meta_path

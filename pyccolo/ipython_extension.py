@@ -86,6 +86,7 @@ _MAGIC_NAME = "pyccolo"
 # Marks our ``showtraceback`` wrapper so installs stay idempotent and uninstalls
 # never clobber a downstream wrapper layered on top of ours.
 _PYCCOLO_SHOWTRACEBACK = "_pyccolo_showtraceback_patch"
+_PYCCOLO_GET_RECORDS = "_pyccolo_get_records_patch"
 
 _USAGE = "Usage: %pyccolo register|deregister|list [<tracer>]"
 
@@ -354,6 +355,7 @@ class CellTracingDriver:
         self._transformers_armed = False
         self._orig_compile_cache: Optional[Callable[..., str]] = None
         self._orig_showtraceback: Optional[Callable[..., None]] = None
+        self._orig_get_records: Optional[Callable[..., List[object]]] = None
         self._orig_transform_cell: Optional[Callable[[str], str]] = None
         self._last_transform: Optional[Tuple[str, str]] = None
         self._input_transformer = _PyccoloInputTransformer(self)
@@ -835,6 +837,48 @@ class CellTracingDriver:
         self._native_installed = False
 
     def _install_showtraceback(self) -> None:
+        formatter = self.shell.InteractiveTB
+        orig_get_records = getattr(formatter, "get_records", None)
+        if orig_get_records is not None and not getattr(
+            orig_get_records, _PYCCOLO_GET_RECORDS, False
+        ):
+
+            @functools.wraps(orig_get_records)
+            def patched_get_records(
+                etb: TracebackType, *args: object, **kwargs: object
+            ) -> List[object]:
+                """Use exception positions, not instrumentation cleanup positions."""
+                records = orig_get_records(etb, *args, **kwargs)
+                linenos_by_frame: Dict[FrameType, List[int]] = {}
+                tb: Optional[TracebackType] = etb
+                while tb is not None:
+                    linenos_by_frame.setdefault(tb.tb_frame, []).append(tb.tb_lineno)
+                    tb = tb.tb_next
+                for record in records:
+                    frame = getattr(record, "frame", None)
+                    if not isinstance(frame, FrameType):
+                        continue
+                    linenos = linenos_by_frame.get(frame)
+                    if linenos:
+                        lineno = linenos.pop(0)
+                        if getattr(record, "_sd", True) is None:
+                            setattr(
+                                record,
+                                "lineno",
+                                (
+                                    (lineno,)
+                                    if isinstance(
+                                        getattr(record, "lineno", None), tuple
+                                    )
+                                    else lineno
+                                ),
+                            )
+                return records
+
+            setattr(patched_get_records, _PYCCOLO_GET_RECORDS, True)
+            self._orig_get_records = orig_get_records
+            setattr(formatter, "get_records", patched_get_records)
+
         # Patch the *class*, not the instance. Downstreams (pipescript, ipyflow)
         # wrap or override ``showtraceback`` on the class, and an instance
         # attribute would shadow theirs outright -- silently dropping, say,
@@ -866,6 +910,12 @@ class CellTracingDriver:
         shell_cls.showtraceback = patched_showtraceback  # type: ignore[assignment]
 
     def _uninstall_showtraceback(self) -> None:
+        orig_get_records, self._orig_get_records = self._orig_get_records, None
+        formatter = self.shell.InteractiveTB
+        if orig_get_records is not None and getattr(
+            getattr(formatter, "get_records", None), _PYCCOLO_GET_RECORDS, False
+        ):
+            setattr(formatter, "get_records", orig_get_records)
         orig, self._orig_showtraceback = self._orig_showtraceback, None
         if orig is None:
             return

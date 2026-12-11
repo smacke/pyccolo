@@ -1,6 +1,10 @@
 History
 =======
 
+0.0.98 (2026-12-12)
+-------------------
+* ipython traceback rendering bugfix;
+
 0.0.97 (2026-11-30)
 -------------------
 * fixes for AST constant convenience helpers;
